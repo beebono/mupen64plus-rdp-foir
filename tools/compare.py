@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""compare.py dump.fdump foir.rdram angry.rdram out_prefix: decodes both framebuffers, writes out_prefix_{foir,angry,diff}.png and prints statistics"""
+"""compare.py dump.fdump foir.rdram angry.rdram out_prefix: decodes both framebuffers, writes out_prefix_{foir,angry,diff}.png and prints statistics.
+The first line is the buffer the VI shows. A capture of a double-buffered game draws into another one (the shown buffer is then the snapshot's, equal on both sides
+whatever was drawn), so every other 16 / 32-bit colour image the dump's commands set is compared too (out_prefix_<address>_{foir,angry}.png), and the last line counts
+the RDRAM bytes that differ anywhere."""
 import struct
 import sys
 
@@ -47,27 +50,71 @@ def decode(rdram, typ, origin, stride, w, h):
     return img
 
 
-def main():
-    dump, a_path, b_path, prefix = sys.argv[1:5]
-    size, vi = read_hdr(dump)
-    typ, origin, stride, w, h = fb_region(vi)
-    if typ < 2 or w <= 0 or h <= 0:
-        print("blank VI")
-        return 0
-    A = decode(open(a_path, 'rb').read(), typ, origin, stride, w, h)
-    B = decode(open(b_path, 'rb').read(), typ, origin, stride, w, h)
-    Image.fromarray(A).save(prefix + '_foir.png')
-    Image.fromarray(B).save(prefix + '_angry.png')
+def color_images(dump, size):
+    """(address, 16 / 32-bit type, width) of the colour images the dump's commands set, in order, each once"""
+    with open(dump, 'rb') as f:
+        f.seek(40)
+        ncmds = struct.unpack('<I', f.read(4))[0]
+        f.seek(48 + size)
+        data = f.read()
+    out, o = [], 0
+    for _ in range(ncmds):
+        if o + 4 > len(data):
+            break
+        nw = struct.unpack_from('<I', data, o)[0]
+        if nw >= 2:
+            w0, w1 = struct.unpack_from('<2I', data, o + 4)
+            if (w0 >> 24) & 0x3F == 0x3F and (w0 >> 19) & 3 >= 2:
+                e = (w1 & 0xFFFFFF, (w0 >> 19) & 3, (w0 & 0x3FF) + 1)
+                if e not in out:
+                    out.append(e)
+        o += 4 + 4 * nw
+    return out
+
+
+def stats(A, B, label, diff_path=None):
     d = np.abs(A.astype(int) - B.astype(int))
     dm = d.max(axis=2)
-    diff_img = np.clip(dm * 4, 0, 255).astype(np.uint8)
-    Image.fromarray(diff_img).save(prefix + '_diff.png')
+    if diff_path:
+        Image.fromarray(np.clip(dm * 4, 0, 255).astype(np.uint8)).save(diff_path)
     n = dm.size
     bad = int((dm > 0).sum())
     bad8 = int((dm > 8).sum())
     bad32 = int((dm > 32).sum())
-    print("%dx%d  differing pixels: %d (%.2f%%)  >8: %d (%.2f%%)  >32: %d (%.2f%%)  max diff %d  mean %.3f" % (
-        w, h, bad, 100.0 * bad / n, bad8, 100.0 * bad8 / n, bad32, 100.0 * bad32 / n, int(dm.max()), d.mean()))
+    print("%s  differing pixels: %d (%.2f%%)  >8: %d (%.2f%%)  >32: %d (%.2f%%)  max diff %d  mean %.3f" % (
+        label, bad, 100.0 * bad / n, bad8, 100.0 * bad8 / n, bad32, 100.0 * bad32 / n, int(dm.max()), d.mean()))
+
+
+def main():
+    dump, a_path, b_path, prefix = sys.argv[1:5]
+    size, vi = read_hdr(dump)
+    typ, origin, stride, w, h = fb_region(vi)
+    ra, rb = open(a_path, 'rb').read(), open(b_path, 'rb').read()
+    shown = typ >= 2 and w > 0 and h > 0
+    if shown:
+        A = decode(ra, typ, origin, stride, w, h)
+        B = decode(rb, typ, origin, stride, w, h)
+        Image.fromarray(A).save(prefix + '_foir.png')
+        Image.fromarray(B).save(prefix + '_angry.png')
+        stats(A, B, "%dx%d" % (w, h), prefix + '_diff.png')
+    else:
+        print("blank VI")
+    for addr, t, cw in color_images(dump, size):
+        bpp = 2 if t == 2 else 4
+        if shown and t == typ and addr <= origin < addr + 16 * cw * bpp:      # the buffer the first line compared (the VI origin is a line or two into it)
+            continue
+        ch = h if shown and h > 0 else 240
+        A = decode(ra, t, addr, cw, cw, ch)
+        B = decode(rb, t, addr, cw, cw, ch)
+        Image.fromarray(A).save('%s_%06x_foir.png' % (prefix, addr))
+        Image.fromarray(B).save('%s_%06x_angry.png' % (prefix, addr))
+        stats(A, B, "drawn buffer %06x %dx%d (not the shown one)" % (addr, cw, ch))
+    x = np.frombuffer(ra, np.uint8)
+    y = np.frombuffer(rb, np.uint8)
+    n = min(len(x), len(y))
+    ne = np.nonzero(x[:n] != y[:n])[0]
+    if len(ne):
+        print("RDRAM: %d differing bytes in all, the first at %06x" % (len(ne), int(ne[0]) ^ 3))
     return 0
 
 

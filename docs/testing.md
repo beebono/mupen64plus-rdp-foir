@@ -25,7 +25,7 @@ Run emulators and qemu jobs inside a memory cap on a desktop; the x86_64 legacy 
 
 - **Capture** (in the plugin, any Mupen64Plus front-end with an LLE RSP): `FOIR_DUMP=<prefix> FOIR_DUMP_FRAME=<n> [FOIR_DUMP_FRAMES=<k>]` writes `<prefix>_<n>.fdump`, an RDRAM snapshot plus every RDP command of the next `k` frames (default 2). `Core[RandomizeInterrupt]=False` makes the same frame number capture the same scene.
 - **Replay** (`foir-replay`, no emulator needed, also on a device): `foir-replay dump.fdump [-o out.rdram] [-p out.ppm] [-n repeats] [-t threads] [--scalar] [--nospec] [--fast] [--weave] [--setup-only]`. `-t N` selects the worker count (`0` = inline), `--scalar` the reference kernels, `--nospec` the generic NEON kernels, `--fast` the plugin's default knobs (the offline tools otherwise replay with the accuracy-preserving settings), `--weave` turns the interlace hack off, `--setup-only` skips the pixel stage. It prints timing and the coverage of the specialised variants.
-- **Reference:** `ref-angrylion dump.fdump -o ref.rdram` replays the same dump through angrylion-rdp-plus; `tools/compare.py dump.fdump foir.rdram angry.rdram prefix` decodes the framebuffers of two RDRAM dumps and writes images and difference statistics.
+- **Reference:** `ref-angrylion dump.fdump -o ref.rdram` replays the same dump through angrylion-rdp-plus; `tools/compare.py dump.fdump foir.rdram angry.rdram prefix` decodes the framebuffers of two RDRAM dumps and writes images and difference statistics: the buffer the VI shows first, then every other 16 / 32-bit colour image the dump's commands set (a capture of a double-buffered game draws into a buffer that is not the shown one), then the count of RDRAM bytes that differ anywhere.
 
 ```sh
 make replay ref NEON=0
