@@ -710,8 +710,16 @@ static void scalar_copy(struct rdp *r, int y, const struct span *sp, int flip)
 
         for (int q = 0; q < adv && j + q <= length; q++) {
             int32_t ss = cs + q, tt = ct;
-            if (tl->mask_s) ss &= (1 << (tl->mask_s > 10 ? 10 : tl->mask_s)) - 1;
-            if (tl->mask_t) tt &= (1 << (tl->mask_t > 10 ? 10 : tl->mask_t)) - 1;
+            if (tl->mask_s) {
+                int mb = tl->mask_s > 10 ? 10 : tl->mask_s;
+                if (tl->ms) ss ^= -((ss >> mb) & 1);
+                ss &= (1 << mb) - 1;
+            }
+            if (tl->mask_t) {
+                int mb = tl->mask_t > 10 ? 10 : tl->mask_t;
+                if (tl->mt) tt ^= -((tt >> mb) & 1);
+                tt &= (1 << mb) - 1;
+            }
             uint16_t px; bool opaque;
             copy_texel16(r, tl, ss, tt, &px, &opaque);
             if (r->om.alpha_compare_en && !opaque) continue;

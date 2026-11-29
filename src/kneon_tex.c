@@ -1016,6 +1016,8 @@ FOIR_INLINE void copy_body(struct rdp *r, int y, const struct span *sp, const in
 
     const int16x8_t smask = vdupq_n_s16(tl->mask_s ? (int16_t)((1 << (tl->mask_s > 10 ? 10 : tl->mask_s)) - 1) : -1);
     const int16x8_t tmask = vdupq_n_s16(tl->mask_t ? (int16_t)((1 << (tl->mask_t > 10 ? 10 : tl->mask_t)) - 1) : -1);
+    const int16x8_t smirror = vdupq_n_s16((int16_t)(1 << (tl->mask_s > 10 ? 10 : tl->mask_s)));     /* the bit that mirrors */
+    const int16x8_t tmirror = vdupq_n_s16((int16_t)(1 << (tl->mask_t > 10 ? 10 : tl->mask_t)));
     static const int16_t lane16[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
     const int16x8_t iota16 = vld1q_s16(lane16);
     const int16x8_t nvec = vdupq_n_s16((int16_t)n);
@@ -1035,8 +1037,14 @@ FOIR_INLINE void copy_body(struct rdp *r, int y, const struct span *sp, const in
         int16x8_t ss = vaddq_s16(vreinterpretq_s16_u8(vqtbl1q_u8(vreinterpretq_u8_s16(vcombine_s16(vld1_s16(GS + g0), vdup_n_s16(0))), tix)),
                                  vld1q_s16(copy_qtbl[ph]));
         int16x8_t tt = vreinterpretq_s16_u8(vqtbl1q_u8(vreinterpretq_u8_s16(vcombine_s16(vld1_s16(GT + g0), vdup_n_s16(0))), tix));
-        if (tl->mask_s) ss = vandq_s16(ss, smask);
-        if (tl->mask_t) tt = vandq_s16(tt, tmask);
+        if (tl->mask_s) {
+            if (tl->ms) ss = veorq_s16(ss, vreinterpretq_s16_u16(vtstq_s16(ss, smirror)));
+            ss = vandq_s16(ss, smask);
+        }
+        if (tl->mask_t) {
+            if (tl->mt) tt = veorq_s16(tt, vreinterpretq_s16_u16(vtstq_s16(tt, tmirror)));
+            tt = vandq_s16(tt, tmask);
+        }
 
         uint16x8_t px;
         if (kind == CK_GENERIC) {

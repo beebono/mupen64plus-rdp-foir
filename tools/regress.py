@@ -368,6 +368,16 @@ def scene_copy_tlut():
         x += 63
         if x > 250:
             x, y = 4, y + 40
+    # mirrored tiles, the rectangle starting in the mirrored half (t = 992 under a 9-bit mask: Jikkyou J.League Perfect Striker's strips) and crossing the mirror in s and t
+    for i, (fmt, size, kw, st) in enumerate([(0, 2, {'masks': 9, 'maskt': 9, 'ms': 1, 'mt': 1}, (0, 992)), (0, 2, {'masks': 4, 'maskt': 4, 'ms': 1, 'mt': 1}, (9, 5)),
+                                             (2, 1, {'masks': 4, 'maskt': 3, 'ms': 1, 'mt': 1}, (24, 40)), (2, 0, {'pal': 3, 'masks': 5, 'maskt': 4, 'mt': 1}, (3, 17)),
+                                             (0, 2, {'masks': 5, 'maskt': 5, 'ms': 1}, (40, 0))]):
+        s.add(set_other_modes(cycle=2, tlut=int(fmt == 2), alpha_compare=i & 1))
+        upload_tex(s, fmt, size, 32, 32, TEXMEM + (5 + i) * 0x2000, 0, **kw)
+        s.add(tex_rect(0, x, y, x + 61, y + 31, st[0], st[1], 4.0, 1.0))
+        x += 63
+        if x > 250:
+            x, y = 4, y + 40
     s.add(sync_full())
     return s, vi_320x240(FB)
 
