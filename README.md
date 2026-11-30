@@ -28,7 +28,7 @@ Numbers, method and caveats are in [docs/performance.md](docs/performance.md).
 
 ## Using it
 
-foir needs an **LLE RSP** that hands graphics tasks to the video plugin, so that the plugin sees RDP command lists. The recommended pairing is
+foir needs an RSP plugin that leaves the RDP command lists to the video plugin. In the pow2 bundle and on the handhelds that is [arMLEt](../mupen64plus-rsp-armlet) (`--rsp mupen64plus-rsp-armlet.so`, no other setting: rsp-hle and parallel-rsp in one module, with native graphics for the known ucodes). With the stock plugins the pairing is
 `mupen64plus-rsp-hle` with the **parallel-rsp** Mupen64Plus plugin (`mupen64plus-rsp-parallel.so`, from github.com/beebono/parallel-rsp, branch
 `m64p-aarch64`) as its `RspFallback`: audio lists run in fast HLE, graphics lists in LLE through parallel-rsp's JIT. Set
 `DisplayListToGraphicsPlugin = False` so that rsp-hle hands graphics to the fallback:
@@ -64,7 +64,7 @@ Main `[Video-Foir]` options (all of them, the environment variables and the suxt
 | `FrameSkip` | `0` | `0` = off, `N` = render one frame in `N+1`, `auto` = skip to hold full speed |
 | `VIDivot`, `VIGamma` | `True` | Apply that VI filter when the game enables it (anti-aliasing from the coverage bits, divot, dither restore, gamma); 0.2-0.5 ms per frame each; filtered 16-bit images use the same full-range colour as unfiltered ones (white 255, unlike angrylion's 248) |
 | `VIAntiAliasing`, `VIDedither` | `False` | Same for the VI's anti-aliasing (0.3-0.6 ms, about 3.5 ms in an edge-heavy scene) and dither restore (0.7-0.85 ms); all four together 1.4-1.9 ms |
-| `CropOverscanH`, `CropOverscanV` | `False` | Crop 8 columns (left and right) / 12 lines (top and bottom) of VI pixels off the image, to hide edge artefacts; display only |
+| `CropOverscanH`, `CropOverscanV` | `False` | Crop 8 columns (left and right) / 6 lines (top and bottom) of VI pixels off the image, to hide edge artefacts; display only |
 | `InterlaceHack` | `True` | Show only the freshest field of field-rendered interlaced frames |
 | `RelaxedPrecision` | `False` | `True` = faster Z compare for opaque/transparent modes (about 3 % of pixel-worker time); not exact (see Status) |
 | `TextureLod` | `True` | `False` = no mip-mapping, always the finest texture level (1.3-1.9 ms of a drawn VI in Banjo-Tooie / Mario Tennis); not exact, distant textures shimmer (see Status) |

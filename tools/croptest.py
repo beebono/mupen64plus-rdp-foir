@@ -11,7 +11,7 @@ Widescreen only changes how gl_out maps the frame to the window, after this stag
 Run from projects/unix after `make replay`."""
 import argparse, glob, lzma, os, re, subprocess, sys, tempfile
 
-CROP_H, CROP_V = 8, 12   # keep in step with src/vi.h
+CROP_H, CROP_V = 8, 6    # keep in step with src/vi.h
 
 
 def read_ppm(p):
