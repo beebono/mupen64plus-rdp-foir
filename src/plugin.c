@@ -18,6 +18,7 @@
 #include "m64p_common.h"
 #include "m64p_config.h"
 #include "m64p_plugin.h"
+#include "m64p_frontend.h"
 
 #include "rdp.h"
 #include "spec.h"
@@ -43,6 +44,9 @@ static ptr_ConfigGetParamInt ConfigGetParamInt;
 static ptr_ConfigGetParamBool ConfigGetParamBool;
 static ptr_ConfigGetParamString ConfigGetParamString;
 static ptr_PluginGetVersion CoreGetVersion;
+static ptr_CoreDoCommand CoreDoCommand;
+/* the core fork's M64CORE_NETPLAY_ACTIVE, spelled so older API headers still build (an older core refuses the query) */
+#define FOIR_M64CORE_NETPLAY_ACTIVE ((m64p_core_param)(M64CORE_SCREENSHOT_CAPTURED + 1))
 
 static void *l_core;
 static bool l_initialized, l_rom_open, l_warned_hle;
@@ -155,6 +159,7 @@ EXPORT m64p_error CALL PluginStartup(m64p_dynlib_handle core, void *context, voi
     SYM(ConfigGetParamBool, ptr_ConfigGetParamBool, "ConfigGetParamBool");
     SYM(ConfigGetParamString, ptr_ConfigGetParamString, "ConfigGetParamString");
     SYM(CoreGetVersion, ptr_PluginGetVersion, "PluginGetVersion");
+    SYM(CoreDoCommand, ptr_CoreDoCommand, "CoreDoCommand");
 #undef SYM
     if (!ConfigOpenSection || !ConfigSetDefaultInt || !ConfigGetParamInt) return M64ERR_INCOMPATIBLE;
 
@@ -280,6 +285,17 @@ static void load_config(void)
     const char *ke = getenv("FOIR_KNOBS");
     if (ke && !strcmp(ke, "exact")) {
         l_cfg.relaxed_precision = false; l_cfg.fast_persp = false; l_cfg.no_lod = false; l_cfg.frame_skip = 0; l_cfg.interlace_hack = false;
+    }
+    /* netplay: every player must write the same RDRAM at the same emulated moment. The options that change pixels are
+     * forced exact (this session only, the config is not touched), frame skip is off, and the workers finish each RDP list
+     * before it returns (lockstep). Display-only options stay as they are. */
+    int np = 0;
+    l_cfg.lockstep = false;
+    if (CoreDoCommand && CoreDoCommand(M64CMD_CORE_STATE_QUERY, FOIR_M64CORE_NETPLAY_ACTIVE, &np) == M64ERR_SUCCESS && np) {
+        l_cfg.lockstep = true;
+        l_cfg.relaxed_precision = false; l_cfg.fast_persp = false; l_cfg.no_lod = false; l_cfg.frame_skip = 0;
+        l_cfg.debug_nopixels = false;
+        foir_log(FOIR_LOG_INFO, "netplay: exact options, no frame skip, RDP lists drained before they return");
     }
 }
 
@@ -714,6 +730,10 @@ static int suxty_set(unsigned i, int value)
     l_staged[i] = value;
     if (!l_rom_open) return FOIR_SUXTY_APPLIED;       /* RomOpen reads it */
     if (!(l_opts[i].flags & FOIR_OPTF_LIVE)) return FOIR_SUXTY_NEXT_LAUNCH;
+    if (l_cfg.lockstep && i == OPT_FRAMESKIP) {       /* netplay: frame skip changes RDRAM */
+        l_staged_set[i] = false;
+        return FOIR_SUXTY_E_STATE;
+    }
     /* on the emulation thread between frames: rdp_sync() has drained the workers, so nothing runs concurrently */
     opt_store(&l_cfg, i, value);
     switch (i) {
@@ -727,6 +747,7 @@ static int suxty_set(unsigned i, int value)
     case OPT_VIDEDITHER: l_rdp.cfg.vi_dedither = value != 0; break;
     case OPT_VIGAMMA:    l_rdp.cfg.vi_gamma = value != 0; break;
     case OPT_FRAMESKIP:
+        l_rdp.cfg.frame_skip = l_cfg.frame_skip;      /* rdp_skip_decide reads the RDP's copy */
         l_rdp.skip_level = 0; l_win_frames = 0; l_rdp.skip_pixels = false; break;
     }
     return FOIR_SUXTY_APPLIED;

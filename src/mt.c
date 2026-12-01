@@ -348,11 +348,13 @@ static int env_int(const char *name, int def)
 
 static int l_skip = -1;       /* FOIR_SKIP_BARRIERS=mask (1: texture loads, 2: target conflicts, 4: SYNC_FULL and the VI scan-out): a measurement of what those barriers cost; the output is wrong */
 
-static int skip_mask(void)
+static int skip_mask_env(void)
 {
     if (l_skip < 0) l_skip = env_int("FOIR_SKIP_BARRIERS", 0);
     return l_skip;
 }
+/* the skipped barriers give timing-dependent output: never in lockstep */
+#define skip_mask() (r->cfg.lockstep ? 0 : skip_mask_env())
 
 bool mt_start(struct rdp *r, int nworkers)
 {

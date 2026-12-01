@@ -125,3 +125,15 @@ Id 12 was the single `VIFilters` bool of the first version (never released); it 
 *Thread safety.* `get()` / `set()` must be called on the emulation thread, not from inside a foir call. suxty's menu runs inside the buffer swap, which `UpdateScreen()` issues last, after the workers have been drained and the frame uploaded: nothing else touches the live options while the menu is open, and the next `ProcessRDPList()` starts after the menu returns. Once the ROM is open a call from another thread is refused.
 
 *What `set()` does.* It never writes `mupen64plus.cfg`. Before the ROM is opened it overrides what was read from `[Video-Foir]` for the coming launch (suxty hands over its stored per-game values from `InitiateControllers`, which runs before foir opens the ROM; this is how the "next launch" options get applied without a restart). After the ROM is open a live option takes effect and a next-launch option is only remembered. Environment overrides (`FOIR_NEON`, `FOIR_KNOBS=exact`) still win. `save_default()` writes one value into `[Video-Foir]` and saves that section; suxty only calls it when the user picks "Save as foir default".
+
+## Netplay
+
+When the core reports a netplay session at `RomOpen` (`M64CORE_NETPLAY_ACTIVE`, core fork dento), every player has to write the same RDRAM at the
+same emulated moment. For that session only (the config is not changed):
+
+- `RelaxedPrecision`, `FastPerspective` and `TextureLod` are forced exact (false, false, true) and `FrameSkip` to 0, whatever the config, suxty's
+  per-game values or `FOIR_FRAMESKIP` / `FOIR_NOLOD` say. suxty's live `FrameSkip` change is refused (`FOIR_SUXTY_E_STATE`).
+- *Lockstep.* Every `ProcessRDPList()` returns with its jobs done (`mt_sync` instead of `mt_flush`), so the CPU never reads or overwrites a
+  framebuffer that a worker is still writing; with `DeferredDrain` the workers would otherwise run until the DP interrupt, and the result of a
+  CPU access in between would depend on the host's timing. The workers still split each list. `FOIR_SKIP_BARRIERS` is ignored.
+- Display-only options (`Widescreen`, `Filter`, `VSync`, `SkipDuplicateFrames`, `InterlaceHack`, the crops and the VI filters) stay as set.

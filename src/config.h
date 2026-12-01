@@ -14,6 +14,7 @@ struct foir_config {
     bool interlace_hack;
     int  threads;            /* 0 = auto */
     bool mt_helper;
+    bool lockstep;           /* netplay (the core's M64CORE_NETPLAY_ACTIVE at RomOpen): every ProcessRDPList returns with its RDRAM writes done, FOIR_SKIP_BARRIERS ignored */
     bool defer_drain;        /* DeferredDrain: no drain at SYNC_FULL; the workers finish behind the game until the DP interrupt is delivered (the core's FullSyncDelivered hook) or the VI shows the buffer */
     bool specialize;
     bool neon;

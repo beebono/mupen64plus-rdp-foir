@@ -388,7 +388,8 @@ void rdp_process_list(struct rdp *r)
         }
     }
 
-    if (r->mt) mt_flush(r);
+    /* lockstep (netplay): the CPU must never see a write in flight, whatever the host's timing; otherwise the workers run on */
+    if (r->mt) { if (r->cfg.lockstep) mt_sync(r); else mt_flush(r); }
     *r->dp_start = *r->dp_current = *r->dp_end;
 }
 
