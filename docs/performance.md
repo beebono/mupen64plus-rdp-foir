@@ -165,6 +165,23 @@ All nine stay at the frame-rate cap; what changes is headroom. In the RDP-bound 
 - Conker, Tavern state, 1000 frames, RSP ms (which includes the parser): 8536 .. 8647 at 1 (4 runs), 8417 .. 8466 at 8 (4), 8446 .. 8463 at 32 (3), 8487 at 4. The emulation thread's RDP time falls by 2.5 % in the heaviest windows and 6-7 % in the lighter ones; process CPU is unchanged; the pictures are identical.
 - `make check` (neoncheck, mtfuzz, kfuzz): 0 differences.
 
+### Duplicate frames
+
+`UpdateScreen` presented at every VI. A game at 20 or 30 fps shows each picture for two or three of them, and on the rg35xxsp (spruce, SDL's mali-fbdev driver) a present waits for the one before it to reach the screen: the driver swaps on a thread of its own and holds a mutex meanwhile, whatever the swap interval. With `SkipDuplicateFrames` a converted frame equal to the one on screen is neither uploaded nor swapped.
+
+Conker's Bad Fur Day, Tavern state, rg35xxsp, the VI filters and speed options off, ms per frame over 120-frame windows, the option off and on (two runs each):
+
+| window | off | on | present, off | present, on |
+|---|---|---|---|---|
+| 1 | 19.7 .. 20.5 | 16.6 .. 16.7 | 3.9 .. 4.1 | 0.55 |
+| 2 | 20.9 .. 21.0 | 16.7 | 4.9 .. 5.1 | 0.55 |
+| 3 | 21.5 .. 21.6 | 17.2 | 3.7 .. 4.1 | 0.53 |
+| 4 | 18.2 .. 18.6 | 17.2 .. 17.5 | 1.9 .. 2.2 | 0.47 |
+| 5 | 19.7 .. 19.8 | 19.1 .. 19.3 | 1.0 .. 1.1 | 0.63 |
+| 6 | 17.1 .. 17.2 | 16.7 .. 16.9 | 1.2 .. 1.3 | 0.61 |
+
+60 to 75 of every 120 frames were duplicates. `SDL_BLITTER_DISABLED=1` (the driver's swap thread off) gives 7-12 % in windows 1 and 2 without the option and nothing with it. Not measured: a 60 fps game (no duplicates: one compare that ends at the first difference), the rgdsplus.
+
 ### LOD / mip-map texture path
 
 The profile listed "texture helpers" as 31.4 % of foir's CPU time in Banjo-Kazooie and 23.8 % in Donkey Kong 64. They were not scalar code: they were the out-of-line NEON functions that the *generic* texture kernel calls, and 45-62 % of the LOD batches in those games were handed to the generic kernel because (a) the LOD variants checked two tiles too many past the end of the mip chain, and (b) point-sampled LOD (Donkey Kong 64) had no variant. The fix: the chain bound, `lod_pass()` computing the LOD of a whole batch in one call with the neighbouring pixel's divide reused, a one-tile fast path, a cheaper perspective divide (`tc_divide4`), and variants for point-sampled LOD. The share of textured pixels in the generic kernel is 0 % in every captured LOD dump (it was up to 39.5 %).

@@ -60,6 +60,7 @@ Main `[Video-Foir]` options (all of them, the environment variables and the suxt
 | `Widescreen` | `False` | Stretch to the whole window instead of 4:3 |
 | `Filter` | `False` | Bilinear filtering when scaling the image to the window |
 | `VSync` | `True` | Wait for vertical sync when presenting |
+| `SkipDuplicateFrames` | `True` | Do not present a frame again that is identical to the one on screen (exact; saves the present of every repeated VI) |
 | `Threads` | `0` | Worker threads: `0` = auto (cores - 1), `-1` = none (render on the emulation thread), `1`..`7` |
 | `FrameSkip` | `0` | `0` = off, `N` = render one frame in `N+1`, `auto` = skip to hold full speed |
 | `VIDivot`, `VIGamma` | `True` | Apply that VI filter when the game enables it (anti-aliasing from the coverage bits, divot, dither restore, gamma); 0.2-0.5 ms per frame each; filtered 16-bit images use the same full-range colour as unfiltered ones (white 255, unlike angrylion's 248) |
@@ -71,7 +72,7 @@ Main `[Video-Foir]` options (all of them, the environment variables and the suxt
 | `SyncHelper`, `FastCombiner`, `NEON`, `Specialize` | `True` | Speed paths; each is exact, `False` falls back to slower code |
 
 **In-game menu.** With mupen64plus-input-suxty as the input plugin, its menu gets a *FOIR Options* page: Widescreen, Smoothing (`Filter`), Interlace
-Hack, Frame Skip and the two overscan crops apply at once; VSync, Worker Threads, NEON, Specialised Kernels, Fast Combiner, Relaxed Precision, Fast Perspective and Texture LOD apply at the next launch, and
+Hack, Frame Skip, Skip Duplicate Frames and the two overscan crops apply at once; VSync, Worker Threads, NEON, Specialised Kernels, Fast Combiner, Relaxed Precision, Fast Perspective and Texture LOD apply at the next launch, and
 can be stored per game.
 
 ## Status, accuracy and known gaps

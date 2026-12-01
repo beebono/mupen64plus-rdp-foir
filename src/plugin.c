@@ -52,7 +52,20 @@ static void (*l_render_cb)(int);
 static m64p_handle l_cfg_general, l_cfg_foir;
 static struct foir_config l_cfg;
 static struct rdp l_rdp;
-static struct vi_frame l_frame;
+static struct vi_frame l_fbuf[2];
+static struct vi_frame *l_fr = &l_fbuf[0];      /* the frame being converted */
+static struct vi_frame *l_shown;                /* the one on screen (the other buffer), NULL before the first present */
+static struct vi_frame *l_vi_last = &l_fbuf[0];  /* the frame the last VI showed */
+static unsigned l_dup_run, l_dup_frames;
+#define FOIR_DUP_MAX 2                          /* duplicates in a row that are not presented: the swap is also where a front-end's overlay and menu are polled */
+
+static bool frame_same(const struct vi_frame *a, const struct vi_frame *b)
+{
+    if (a->valid != b->valid) return false;
+    if (!a->valid) return true;
+    if (a->width != b->width || a->height != b->height || a->raw16 != b->raw16 || a->screen_w != b->screen_w || a->screen_h != b->screen_h) return false;
+    return !memcmp(a->pixels, b->pixels, (size_t)a->width * (size_t)a->height * (a->raw16 ? 2 : 4));
+}
 static int l_win_w = 640, l_win_h = 480;
 static bool l_fullscreen;
 static double l_rdp_ms, l_vi_ms, l_sync_ms, l_last_log_ms, l_present_ms, l_syncfull_base;
@@ -165,6 +178,7 @@ EXPORT m64p_error CALL PluginStartup(m64p_dynlib_handle core, void *context, voi
     ConfigSetDefaultBool(l_cfg_foir, "Specialize", l_cfg.specialize, "Use the precompiled per-state pixel kernels; False = generic NEON kernels only (a stale JIT= entry in the config file is ignored)");
     ConfigSetDefaultBool(l_cfg_foir, "NEON", l_cfg.neon, "Use the NEON kernels when built in; False = scalar reference kernels");
     ConfigSetDefaultBool(l_cfg_foir, "VSync", l_cfg.vsync, "Wait for vertical sync when presenting");
+    ConfigSetDefaultBool(l_cfg_foir, "SkipDuplicateFrames", l_cfg.skip_dup, "Do not present a frame that is identical to the one on screen (a game below 60 fps shows each picture for several VIs)");
     ConfigSetDefaultBool(l_cfg_foir, "Filter", l_cfg.filter, "Use bilinear filtering when scaling the VI image to the window");
     ConfigSetDefaultBool(l_cfg_foir, "Widescreen", l_cfg.widescreen, "Stretch the image to the whole window instead of keeping 4:3");
     ConfigSetDefaultBool(l_cfg_foir, "VIAntiAliasing", l_cfg.vi_aa, "Apply the VI's anti-aliasing when the game enables it; costs emulation-thread time");
@@ -218,6 +232,7 @@ static void read_foir_section(struct foir_config *c)
     c->specialize = ConfigGetParamBool(l_cfg_foir, "Specialize") != 0;
     c->neon = ConfigGetParamBool(l_cfg_foir, "NEON") != 0;
     c->vsync = ConfigGetParamBool(l_cfg_foir, "VSync") != 0;
+    c->skip_dup = ConfigGetParamBool(l_cfg_foir, "SkipDuplicateFrames") != 0;
     c->filter = ConfigGetParamBool(l_cfg_foir, "Filter") != 0;
     c->widescreen = ConfigGetParamBool(l_cfg_foir, "Widescreen") != 0;
     c->vi_aa = ConfigGetParamBool(l_cfg_foir, "VIAntiAliasing") != 0;
@@ -257,6 +272,7 @@ static void load_config(void)
     if (sm && *sm) l_cfg.skip_min_prims = atoi(sm);
     const char *so = getenv("FOIR_SKIP_OPTS");
     if (so && *so) l_cfg.skip_opts = atoi(so);
+    { const char *sd = getenv("FOIR_SKIP_DUP"); if (sd && *sd) l_cfg.skip_dup = atoi(sd) != 0; }
     const char *fh = getenv("FOIR_FRAMEHASH");
     l_framehash = fh && *fh && atoi(fh) != 0;
     const char *sg = getenv("FOIR_SKIP_LEGACY");
@@ -403,7 +419,7 @@ static void fl_record(double ts, double ts1, double t0, double t1, double t2, co
     r.loads = l_rdp.stat_loads - l_fl_loads_base;
     r.wk_busy_sum_ns = sat32(bsum); r.wk_busy_max_ns = sat32(bmax);
     r.jobs = (uint32_t)(jobs - l_fl_jobs_base);
-    r.vi_res = ((uint32_t)l_frame.width << 16) | ((uint32_t)l_frame.height & 0xffff);
+    r.vi_res = ((uint32_t)l_vi_last->width << 16) | ((uint32_t)l_vi_last->height & 0xffff);
     {
         struct rusage ru;
         struct timespec tc;
@@ -445,14 +461,27 @@ EXPORT void CALL UpdateScreen(void)
     bool stale = rdp_fb_skipped(&l_rdp, v.origin);
     if (l_skiplog) rdp_fb_skip_log(&l_rdp, v.origin, stale);
     l_stale_frames += stale;
-    if (!stale) vi_render_ex(&l_rdp, &v, &l_frame, true);
+    if (!stale) vi_render_ex(&l_rdp, &v, l_fr, true);
+    struct vi_frame *f = stale && l_shown ? l_shown : l_fr;     /* the frame this VI shows */
+    l_vi_last = f;
     double t1 = now_ms();
-    if (!stale) gl_out_present(l_frame.valid ? l_frame.pixels : NULL, l_frame.raw16, l_frame.width, l_frame.height, l_frame.screen_w, l_frame.screen_h, l_render_cb);
+    /* The same picture again (a game below 60 fps, a still screen): no upload, no swap. (The core's rendering callback, its OSD and screenshots, and a front-end's
+     * overlay run at the presents that are left: every third VI at least.) */
+    bool dup = !stale && l_cfg.skip_dup && l_shown && l_dup_run < FOIR_DUP_MAX && frame_same(l_fr, l_shown);
+    if (dup) {
+        l_dup_run++;
+        l_dup_frames++;
+    } else if (!stale) {
+        gl_out_present(l_fr->valid ? l_fr->pixels : NULL, l_fr->raw16, l_fr->width, l_fr->height, l_fr->screen_w, l_fr->screen_h, l_render_cb);
+        l_dup_run = 0;
+        l_shown = l_fr;
+        l_fr = l_fr == &l_fbuf[0] ? &l_fbuf[1] : &l_fbuf[0];
+    }
     double t2 = now_ms();
     if (l_framehash) {
         uint32_t hsh = 2166136261u;
-        for (int i = 0; l_frame.valid && i < l_frame.width * l_frame.height; i++) hsh = (hsh ^ l_frame.pixels[i]) * 16777619u;
-        foir_log(FOIR_LOG_INFO, "framehash %u %08x %s status %05x scfield %d", l_frames + 1, hsh, stale ? "held" : "shown", v.status, l_rdp.scfield);
+        for (int i = 0; f->valid && i < f->width * f->height; i++) hsh = (hsh ^ f->pixels[i]) * 16777619u;
+        foir_log(FOIR_LOG_INFO, "framehash %u %08x %s status %05x scfield %d", l_frames + 1, hsh, stale ? "held" : dup ? "same" : "shown", v.status, l_rdp.scfield);
     }
     l_vi_ms += t1 - t0;
     l_present_ms += t2 - t1;
@@ -469,9 +498,9 @@ EXPORT void CALL UpdateScreen(void)
         }
     }
     (void)l_last_us_ms;
-    capture_screenshot(&l_frame);
+    capture_screenshot(f);
     ++l_frames;
-    if (l_frames <= 3) foir_log(FOIR_LOG_INFO, "UpdateScreen #%u: vi %dx%d valid=%d type=%u origin=%08x", l_frames, l_frame.width, l_frame.height, l_frame.valid, v.status & 3, v.origin);
+    if (l_frames <= 3) foir_log(FOIR_LOG_INFO, "UpdateScreen #%u: vi %dx%d valid=%d type=%u origin=%08x", l_frames, f->width, f->height, l_fr->valid, v.status & 3, v.origin);
     if (l_frames % 120 == 0) {
         uint32_t pix = rdp_pixels(&l_rdp);
         double wall = now_ms();
@@ -482,7 +511,7 @@ EXPORT void CALL UpdateScreen(void)
         foir_log(FOIR_LOG_INFO, "frame %u: %.2f ms/frame wall, %.2f ms/frame RDP (%.2f parse+setup of which %.2f waiting at SYNC_FULL, %.2f drain; %u lists, %llu cmds, %u prims, %u px), %.2f ms/frame VI (%.2f convert + %.2f present), vi %dx%d type %u, skipped %u/%u level %d, held %u",
                  l_frames, per_frame, (l_rdp_ms + l_sync_ms) / 120, l_rdp_ms / 120, sfw / 120, l_sync_ms / 120, l_lists, (unsigned long long)(l_rdp.frame_cmds - l_cmds_base),
                  l_rdp.stat_prims - l_prims_base, pix - l_pix_base, (l_vi_ms + l_present_ms) / 120, l_vi_ms / 120, l_present_ms / 120,
-                 l_frame.width, l_frame.height, v.status & 3, l_rdp.stat_skipped, l_rdp.skip_frames, l_rdp.skip_level, l_stale_frames);
+                 f->width, f->height, v.status & 3, l_rdp.stat_skipped, l_rdp.skip_frames, l_rdp.skip_level, l_stale_frames);
         {
             double all = cpu_ms(RUSAGE_SELF), emu = cpu_ms(RUSAGE_THREAD);
             foir_log(FOIR_LOG_INFO, "cpu: %.2f ms/frame in the process (%.2f on the emulation thread, %.2f on the other threads)",
@@ -493,6 +522,8 @@ EXPORT void CALL UpdateScreen(void)
                  l_rdp.clk_win_n, l_rdp.clk_win_n ? (double)l_rdp.clk_win_sum / l_rdp.clk_win_n : 0.0, l_rdp.clk_win_max, (double)l_rdp.clk_win_sum / 120);
         l_rdp.clk_win_sum = 0; l_rdp.clk_win_max = l_rdp.clk_win_n = 0;
         if (l_rdp.mt) foir_log(FOIR_LOG_INFO, "%s", mt_stats_delta(&l_rdp));
+        if (l_dup_frames) foir_log(FOIR_LOG_INFO, "present: %u of 120 frames repeated the picture on screen and were not presented", l_dup_frames);
+        l_dup_frames = 0;
         {
             uint64_t cov[COV_N], texall;
             rdp_coverage(&l_rdp, cov, &texall);
@@ -571,7 +602,7 @@ static const char *const l_lbl_threads[] = { "None", "Auto", "1", "2", "3", "4",
  * Threads + 1 (so -1 "None" = render on the emulation thread). */
 enum { OPT_WIDESCREEN, OPT_FILTER, OPT_INTERLACE, OPT_FRAMESKIP, OPT_VSYNC, OPT_THREADS, OPT_NEON, OPT_SPECIALIZE,
        OPT_FASTCOMB, OPT_RELAXED, OPT_CROP_H, OPT_CROP_V, OPT_VIAA, OPT_VIDIVOT, OPT_VIDEDITHER, OPT_VIGAMMA, OPT_FASTPERSP,
-       OPT_TEXLOD, OPT_COUNT };
+       OPT_TEXLOD, OPT_SKIPDUP, OPT_COUNT };
 
 static const struct foir_suxty_option l_opts[OPT_COUNT] = {
     [OPT_WIDESCREEN] = { "Widescreen", "Widescreen", "Stretch to the whole screen instead of 4:3", FOIR_OPT_BOOL, FOIR_OPTF_LIVE, 0, 1, 1, NULL, 0 },
@@ -592,6 +623,7 @@ static const struct foir_suxty_option l_opts[OPT_COUNT] = {
     [OPT_VIGAMMA]    = { "VIGamma", "VI Gamma", "Gamma correction as the VI does, where the game uses it (costs time)", FOIR_OPT_BOOL, FOIR_OPTF_LIVE, 0, 1, 1, NULL, 1 },
     [OPT_FASTPERSP]  = { "FastPerspective", "Fast Perspective", "Approximate texture perspective divide, for speed (not exact)", FOIR_OPT_BOOL, 0, 0, 1, 1, NULL, 0 },
     [OPT_TEXLOD]     = { "TextureLod", "Texture LOD", "Mip-mapping; Off = finest level everywhere, for speed (distant textures shimmer)", FOIR_OPT_BOOL, 0, 0, 1, 1, NULL, 1 },
+    [OPT_SKIPDUP]    = { "SkipDuplicateFrames", "Skip Duplicate Frames", "Do not present a frame again that is already on screen", FOIR_OPT_BOOL, FOIR_OPTF_LIVE, 0, 1, 1, NULL, 1 },
 };
 
 static bool l_staged_set[OPT_COUNT];
@@ -605,6 +637,7 @@ static int opt_load(const struct foir_config *c, unsigned i)
     case OPT_INTERLACE:  return c->interlace_hack;
     case OPT_FRAMESKIP:  return c->frame_skip == FOIR_FRAMESKIP_AUTO ? 4 : (c->frame_skip < 0 ? 0 : c->frame_skip > 3 ? 3 : c->frame_skip);
     case OPT_VSYNC:      return c->vsync;
+    case OPT_SKIPDUP:    return c->skip_dup;
     case OPT_THREADS:    return c->threads < -1 ? 0 : c->threads > 7 ? 8 : c->threads + 1;
     case OPT_NEON:       return c->neon;
     case OPT_SPECIALIZE: return c->specialize;
@@ -630,6 +663,7 @@ static void opt_store(struct foir_config *c, unsigned i, int v)
     case OPT_INTERLACE:  c->interlace_hack = v != 0; break;
     case OPT_FRAMESKIP:  c->frame_skip = v == 4 ? FOIR_FRAMESKIP_AUTO : v; break;
     case OPT_VSYNC:      c->vsync = v != 0; break;
+    case OPT_SKIPDUP:    c->skip_dup = v != 0; break;
     case OPT_THREADS:    c->threads = v - 1; break;
     case OPT_NEON:       c->neon = v != 0; break;
     case OPT_SPECIALIZE: c->specialize = v != 0; break;

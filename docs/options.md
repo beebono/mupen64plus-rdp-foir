@@ -15,6 +15,7 @@ foir reads its settings from the `[Video-Foir]` section of `mupen64plus.cfg` (wr
 | `CropOverscanH` | `False` | Crop 8 VI pixels off both the left and the right edge of the image (16 each for a hi-res image, 512 or more pixels wide) before it is scaled. Hides the edge garbage some games leave in the outermost columns, which a TV's overscan would hide. Display only. Applies at once. |
 | `CropOverscanV` | `False` | Crop 6 lines off both the top and the bottom edge (12 each for a frame of 360 or more lines). Same purpose; display only. Applies at once. |
 | `VSync` | `True` | Wait for vertical sync when presenting. |
+| `SkipDuplicateFrames` | `True` | A converted frame that is identical to the one on screen is not uploaded and presented again (a game below 60 fps shows each picture for two or three VIs; a still screen). The picture is the same; at most two frames in a row are left out, because a front-end's overlay and menu and the core's OSD run inside the present. On the rg35xxsp, whose display driver makes a present wait for the previous one, Conker's Bad Fur Day lost 4-5 ms of waiting per frame ([measurement](performance.md#duplicate-frames)). Applies at once. |
 | `Threads` | `0` | Rendering worker threads. `0` = auto (cores - 1: 3 on a 4-core chip; at most 7; one on a 2-core chip); `-1` = render on the emulation thread; `1`..`7` = that many. |
 | `FrameSkip` | `0` | `0` = off; `N` = render one frame in `N+1`; `auto` = skip when the achieved frame interval exceeds the VI period (see below). Skipped frames are still parsed (state, TMEM loads, syncs) but not rendered. |
 | `InterlaceHack` | `True` | For a buffer the game draws one field at a time and the VI scans out row by row, keep the freshest field's lines and interpolate the other lines from them, instead of weaving the stale ones in (see below). |
@@ -115,6 +116,7 @@ foir exports one extra function, `FoirSuxtyGetInterface()` (declared in `src/foi
 | 15 | `VIGamma` | bool | at once |
 | 16 | `FastPerspective` | bool | next launch |
 | 17 | `TextureLod` | bool | next launch |
+| 18 | `SkipDuplicateFrames` | bool | at once |
 
 Id 12 was the single `VIFilters` bool of the first version (never released); it now is `VIAntiAliasing`; there is no migration of the old key.
 

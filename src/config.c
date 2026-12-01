@@ -18,6 +18,7 @@ void foir_config_defaults(struct foir_config *c)
     c->early_z = true;
     c->fill_dedup = true;
     c->vsync = true;
+    c->skip_dup = true;
     c->filter = false;
     c->widescreen = false;
     c->vi_aa = c->vi_dedither = false;

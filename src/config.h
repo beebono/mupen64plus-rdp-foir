@@ -26,6 +26,7 @@ struct foir_config {
     bool skip_legacy;        /* FOIR_SKIP_LEGACY: FrameSkip drops every primitive, as before the off-screen / fill / copy rules (comparisons) */
 
     bool vsync;
+    bool skip_dup;        /* a frame identical to the one on screen is not presented again */
     bool filter;
     bool widescreen;
     bool vi_aa;              /* VIAntiAliasing, VIDivot, VIDedither, VIGamma: allow that VI filter when the game enables it in VI_STATUS (live) */
