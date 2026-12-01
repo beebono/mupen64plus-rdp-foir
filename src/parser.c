@@ -388,6 +388,7 @@ void rdp_process_list(struct rdp *r)
         }
     }
 
+    if (r->mt) mt_flush(r);
     *r->dp_start = *r->dp_current = *r->dp_end;
 }
 

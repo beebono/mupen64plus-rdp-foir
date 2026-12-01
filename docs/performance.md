@@ -158,6 +158,13 @@ Moving the edge walker from the emulation thread to the workers ([design.md](des
 
 All nine stay at the frame-rate cap; what changes is headroom. In the RDP-bound games the frame ends when the workers have rendered it, and the workers now also walk.
 
+### Publishing jobs in batches
+
+`mt_submit` made every job visible to the workers at once: a store to the queue tail of each stripe class the job touches and one to the job counter, each to a cache line the polling workers hold. In Conker's Bad Fur Day (Tavern, RK3566; 1700 primitives a frame) the two stores were a third of the samples in the per-primitive setup, the largest function on the emulation thread. Now up to `MT_PUB_BATCH` (8) jobs gather and `mt_publish` stores once per class; whoever is about to wait for the workers or help them publishes first, and so does the end of a command list (`mt_flush`). `FOIR_PUB_BATCH=1` is the old behaviour.
+
+- Conker, Tavern state, 1000 frames, RSP ms (which includes the parser): 8536 .. 8647 at 1 (4 runs), 8417 .. 8466 at 8 (4), 8446 .. 8463 at 32 (3), 8487 at 4. The emulation thread's RDP time falls by 2.5 % in the heaviest windows and 6-7 % in the lighter ones; process CPU is unchanged; the pictures are identical.
+- `make check` (neoncheck, mtfuzz, kfuzz): 0 differences.
+
 ### LOD / mip-map texture path
 
 The profile listed "texture helpers" as 31.4 % of foir's CPU time in Banjo-Kazooie and 23.8 % in Donkey Kong 64. They were not scalar code: they were the out-of-line NEON functions that the *generic* texture kernel calls, and 45-62 % of the LOD batches in those games were handed to the generic kernel because (a) the LOD variants checked two tiles too many past the end of the mip chain, and (b) point-sampled LOD (Donkey Kong 64) had no variant. The fix: the chain bound, `lod_pass()` computing the LOD of a whole batch in one call with the neighbouring pixel's divide reused, a one-tile fast path, a cheaper perspective divide (`tc_divide4`), and variants for point-sampled LOD. The share of textured pixels in the generic kernel is 0 % in every captured LOD dump (it was up to 39.5 %).

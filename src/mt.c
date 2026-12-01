@@ -24,6 +24,9 @@
 #define MT_SNAPS     1024
 #define MT_TMEMS     256
 #define MT_MAXREG    8
+#ifndef MT_PUB_BATCH
+#define MT_PUB_BATCH 8             /* jobs mt_submit lets gather before the workers see them (FOIR_PUB_BATCH; 1: each at once) */
+#endif
 #ifndef MT_SPIN_US
 #define MT_SPIN_US   400
 #endif
@@ -85,6 +88,9 @@ struct rdp_mt {
     _Atomic int stop;
     uint32_t *cq[MT_MAXK];            /* [MT_JOBS] job indices (low 32 bits) */
     uint64_t tail_local[MT_MAXK];
+    uint64_t head_local;              /* jobs queued (parser thread only); `head` and `ctail` follow at mt_publish */
+    uint32_t unpub_mask;              /* classes whose ctail is behind tail_local */
+    int unpub, pub_batch;             /* jobs queued since the last mt_publish; how many are let to gather */
     _Alignas(64) _Atomic uint64_t ctail[MT_MAXK];   /* release-stored after the cq entry */
     _Alignas(64) struct mt_class cls[MT_MAXK];
 #ifdef FOIR_FRAMELOG
@@ -106,7 +112,7 @@ static inline void cpu_relax(void)
 /* monotonic: the result only grows */
 static uint64_t mt_floor(struct rdp_mt *mt)
 {
-    uint64_t h = atomic_load_explicit(&mt->head, memory_order_relaxed), f = h;
+    uint64_t h = mt->head_local, f = h;
     for (int c = 0; c < mt->K; c++) {
         uint64_t n = atomic_load_explicit(&mt->cls[c].st, memory_order_acquire) >> 1;
         if (n < mt->tail_local[c]) {
@@ -227,11 +233,32 @@ static void wake_workers(struct rdp_mt *mt)
     }
 }
 
+/* The queued jobs become visible to the workers. Every store here takes a cache line the polling workers hold, so mt_submit lets a few jobs gather;
+ * whoever is about to wait for the workers, help them or leave the parser publishes first. */
+static inline void mt_publish(struct rdp_mt *mt)
+{
+    if (!mt->unpub) return;
+    for (uint32_t m = mt->unpub_mask; m; m &= m - 1) {
+        int c = __builtin_ctz(m);
+        atomic_store_explicit(&mt->ctail[c], mt->tail_local[c], memory_order_release);
+    }
+    mt->unpub_mask = 0;
+    mt->unpub = 0;
+    atomic_store_explicit(&mt->head, mt->head_local, memory_order_seq_cst);
+    if (atomic_load(&mt->sleepers) > 0) wake_workers(mt);
+}
+
+void mt_flush(struct rdp *r)
+{
+    if (r->mt) mt_publish(r->mt);
+}
+
 static bool help_one(struct rdp_mt *mt)
 {
     int c;
     uint64_t n;
     uint32_t j;
+    mt_publish(mt);
     if (!mt->helper || !claim_task(mt, 0, 1, &c, &n, &j)) return false;
 #ifdef FOIR_FRAMELOG
     if (atomic_load_explicit(&mt->prof, memory_order_relaxed)) {
@@ -248,13 +275,13 @@ static bool help_one(struct rdp_mt *mt)
 
 static void wait_progress(struct rdp_mt *mt, int *spins)
 {
+    mt_publish(mt);
     if (++*spins < 2000) cpu_relax();
     else if (*spins < 20000) sched_yield();
     else {
         struct timespec ts = { 0, 50000 };
         nanosleep(&ts, NULL);
     }
-    (void)mt;
 }
 
 static void wait_all(struct rdp_mt *mt)
@@ -274,7 +301,7 @@ void mt_wait_range(struct rdp *r, uint32_t lo, uint32_t hi)
 {
     struct rdp_mt *mt = r->mt;
     if (!mt) return;
-    uint64_t head = atomic_load_explicit(&mt->head, memory_order_relaxed), fl = mt_floor(mt);
+    uint64_t head = mt->head_local, fl = mt_floor(mt);
     uint32_t need[MT_MAXK];
     uint32_t left = mt->K >= 32 ? 0xffffffffu : ((1u << mt->K) - 1), found = 0;
     for (uint64_t j = head; j > fl && left; ) {
@@ -340,6 +367,8 @@ bool mt_start(struct rdp *r, int nworkers)
     if (g < 1) g = 1;
     if (g * nworkers > MT_MAXK) g = MT_MAXK / nworkers;
     mt->K = g * nworkers;
+    mt->pub_batch = env_int("FOIR_PUB_BATCH", MT_PUB_BATCH);
+    if (mt->pub_batch < 1) mt->pub_batch = 1;
     mt->jobs = (struct mt_job *)calloc(MT_JOBS, sizeof(struct mt_job));
     mt->snaps = (struct mt_snap *)calloc(MT_SNAPS, sizeof(struct mt_snap));
     mt->tmems = (struct mt_tmem *)calloc(MT_TMEMS, sizeof(struct mt_tmem));
@@ -395,7 +424,7 @@ void mt_sync(struct rdp *r)
     } else
 #endif
         wait_all(mt);
-    mt->floor_cache = atomic_load_explicit(&mt->head, memory_order_relaxed);
+    mt->floor_cache = mt->head_local;
     mt->nreg = 0;
 }
 
@@ -447,7 +476,7 @@ int mt_prof_read(struct rdp *r, uint64_t busy[8], uint64_t *jobs, uint64_t *sync
     struct rdp_mt *mt = r->mt;
     if (!mt) return 0;
     for (int i = 0; i < mt->nw && i < 8; i++) busy[i] = atomic_load_explicit(&mt->w[i].busy_ns, memory_order_relaxed);
-    *jobs = atomic_load_explicit(&mt->head, memory_order_relaxed);
+    *jobs = mt->head_local;
     *sync_ns = mt->sync_ns;
     *help_ns = mt->help_ns;
     return mt->nw < 8 ? mt->nw : 8;
@@ -543,7 +572,7 @@ static void trace_barrier(struct rdp *r, const char *what, uint32_t lo, uint32_t
     if (l_trace < 0) l_trace = env_int("FOIR_SYNC_TRACE", 0);
     if (l_trace <= 0) return;
     l_trace--;
-    uint64_t head = atomic_load_explicit(&mt->head, memory_order_relaxed), fl = mt_floor(mt);
+    uint64_t head = mt->head_local, fl = mt_floor(mt);
     fprintf(stderr, "sync-trace %s: range %06x-%06x (%u bytes) hits target %06x w%d b%d rows %d-%d of its %06x-%06x; %llu jobs pending; fb %06x zb %06x w%d ti %06x w%d s%d\n",
             what, lo, hi, hi - lo, p->addr, p->width, p->bpp, (int)(lo - p->addr) / (p->width * p->bpp), (int)(hi - 1 - p->addr) / (p->width * p->bpp), p->lo, p->hi,
             (unsigned long long)(head - fl), r->fb_address, r->zb_address, r->fb_width, r->ti_address, r->ti_width, r->ti_size);
@@ -585,7 +614,7 @@ void mt_submit(struct rdp *r, const struct prim_walk *pw, int start, int end)
     if (barrier) { mt->st.region_syncs++; if (!(skip_mask() & 2) || mt->nreg >= MT_MAXREG) mt_sync(r); }
     for (int i = 0; i < nregs; i++) region_add(mt, &regs[i]);
 
-    uint64_t head = atomic_load_explicit(&mt->head, memory_order_relaxed);
+    uint64_t head = mt->head_local;
     struct mt_job *job = &mt->jobs[head & MT_JM];
     int spins = 0;
 
@@ -650,9 +679,9 @@ void mt_submit(struct rdp *r, const struct prim_walk *pw, int start, int end)
     job->tmem_gen = mt->cur_tmem_gen; job->tmem_slot = (uint16_t)mt->cur_tmem_slot;
     for (uint32_t m = cmask; m; m &= m - 1) {
         int c = __builtin_ctz(m);
-        mt->cq[c][mt->tail_local[c] & MT_JM] = (uint32_t)head;
-        atomic_store_explicit(&mt->ctail[c], ++mt->tail_local[c], memory_order_release);
+        mt->cq[c][mt->tail_local[c]++ & MT_JM] = (uint32_t)head;
     }
-    atomic_store_explicit(&mt->head, head + 1, memory_order_seq_cst);
-    if (atomic_load(&mt->sleepers) > 0) wake_workers(mt);
+    mt->unpub_mask |= cmask;
+    mt->head_local = head + 1;
+    if (++mt->unpub >= mt->pub_batch) mt_publish(mt);
 }
